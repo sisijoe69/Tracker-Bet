@@ -134,9 +134,9 @@ export default function App() {
     return Object.values(groups).sort((a, b) => b.profit - a.profit);
   }, [filteredBets]);
 
-  const addBet = async (bet) => {
+  const addBet = async (bet, opts = {}) => {
     if (!session?.user) return;
-    setShowAddBet(false);
+    if (!opts.keepOpen) setShowAddBet(false);
     try {
       if (editingBet) {
         const updated = await sbUpdateBet(session.user.id, editingBet.id, bet);
@@ -150,6 +150,26 @@ export default function App() {
       alert('Erreur sauvegarde : ' + friendlyError(e));
       reload();
     }
+  };
+
+  const addBetsBulk = async (bets) => {
+    if (!session?.user || !bets.length) return { ok: 0, fail: 0 };
+    let ok = 0, fail = 0;
+    const created = [];
+    for (const b of bets) {
+      try {
+        const c = await sbInsertBet(session.user.id, b);
+        created.push(c);
+        ok++;
+      } catch (e) {
+        console.error('Bulk insert error', e);
+        fail++;
+      }
+    }
+    if (created.length) {
+      setData(prev => ({ ...prev, bets: [...created.reverse(), ...prev.bets] }));
+    }
+    return { ok, fail };
   };
 
   const updateBetStatus = async (id, status) => {
@@ -436,6 +456,7 @@ export default function App() {
       {showAddBet && (
         <AddBetModal
           onAdd={addBet}
+          onBulkAdd={addBetsBulk}
           onClose={() => { setShowAddBet(false); setEditingBet(null); setAddBetDate(null); }}
           unitSize={stats.unitSize}
           currency={c}
@@ -447,7 +468,8 @@ export default function App() {
   );
 }
 
-function AddBetModal({ onAdd, onClose, unitSize, currency, editingBet, defaultDate }) {
+function AddBetModal({ onAdd, onBulkAdd, onClose, unitSize, currency, editingBet, defaultDate }) {
+  const [mode, setMode] = useState('single');
   const [form, setForm] = useState(() => {
     if (editingBet) {
       return {
@@ -534,13 +556,10 @@ function AddBetModal({ onAdd, onClose, unitSize, currency, editingBet, defaultDa
     }));
   };
 
-  const handleSubmit = () => {
+  const buildBet = () => {
     if (isParlay) {
-      if (form.legs.length < 2) { alert('Un parlay nécessite au moins 2 jambes.'); return; }
-      if (form.legs.some(l => !l.odds || !l.description)) { alert('Remplis toutes les jambes.'); return; }
-      if (!form.stake) { alert('Entre une mise.'); return; }
       const autoDesc = form.legs.map(l => l.description).join(' + ');
-      onAdd({
+      return {
         ...form,
         sport: 'Parlay',
         match: `Parlay ${form.legs.length} jambes`,
@@ -549,26 +568,85 @@ function AddBetModal({ onAdd, onClose, unitSize, currency, editingBet, defaultDa
         stake: Number(form.stake),
         legs: form.legs,
         closingOdds: form.closingOdds === '' ? null : Number(form.closingOdds),
-      });
-    } else {
-      if (!form.description || !form.odds || !form.stake) { alert('Remplis les champs requis.'); return; }
-      onAdd({
-        ...form,
-        stake: Number(form.stake),
-        odds: Number(form.odds),
-        legs: [],
-        closingOdds: form.closingOdds === '' ? null : Number(form.closingOdds),
-      });
+      };
     }
+    return {
+      ...form,
+      stake: Number(form.stake),
+      odds: Number(form.odds),
+      legs: [],
+      closingOdds: form.closingOdds === '' ? null : Number(form.closingOdds),
+    };
+  };
+
+  const validate = () => {
+    if (isParlay) {
+      if (form.legs.length < 2) { alert('Un parlay nécessite au moins 2 jambes.'); return false; }
+      if (form.legs.some(l => !l.odds || !l.description)) { alert('Remplis toutes les jambes.'); return false; }
+      if (!form.stake) { alert('Entre une mise.'); return false; }
+      return true;
+    }
+    if (!form.description || !form.odds || !form.stake) { alert('Remplis les champs requis.'); return false; }
+    return true;
+  };
+
+  const handleSubmit = () => {
+    if (!validate()) return;
+    onAdd(buildBet());
+  };
+
+  const handleSubmitAndContinue = () => {
+    if (!validate()) return;
+    onAdd(buildBet(), { keepOpen: true });
+    // Reset only per-bet fields, keep sticky context
+    setForm(f => ({
+      ...f,
+      match: '',
+      description: '',
+      odds: '',
+      closingOdds: '',
+      signals: [],
+      notes: '',
+      status: 'pending',
+      legs: isParlay ? [{ sport: 'MLB', match: '', description: '', odds: '' }, { sport: 'MLB', match: '', description: '', odds: '' }] : [],
+    }));
+    setGames([]); setShowGamesList(false); setGamesError(null);
   };
 
   return (
     <div onClick={onClose} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.7)', backdropFilter: 'blur(4px)', zIndex: 100, display: 'flex', alignItems: 'flex-end', justifyContent: 'center' }}>
       <div onClick={e => e.stopPropagation()} className="fade-in" style={{ background: '#141416', borderTop: '1px solid #2A2A2F', width: '100%', maxWidth: 600, maxHeight: '92vh', overflowY: 'auto', borderRadius: '20px 20px 0 0', padding: 24, paddingBottom: 'max(24px,env(safe-area-inset-bottom))' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
-          <h2 className="serif" style={{ fontSize: 28 }}>{editingBet ? '✏️ Modifier' : isParlay ? '🎯 Parlay' : 'Nouveau Pari'}</h2>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+          <h2 className="serif" style={{ fontSize: 26 }}>{editingBet ? '✏️ Modifier' : mode === 'bulk' ? '📥 Import en masse' : isParlay ? '🎯 Parlay' : 'Nouveau Pari'}</h2>
           <button onClick={onClose} style={{ background: 'transparent', border: 'none', color: '#71717A', cursor: 'pointer', fontSize: 20 }}>✕</button>
         </div>
+
+        {!editingBet && (
+          <div style={{ display: 'flex', gap: 6, marginBottom: 16, padding: 4, background: '#0A0A0B', border: '1px solid #222226', borderRadius: 10 }}>
+            <button onClick={() => setMode('single')} style={{
+              flex: 1, padding: '8px 4px', borderRadius: 6, fontSize: 12,
+              background: mode === 'single' ? '#D4A574' : 'transparent',
+              color: mode === 'single' ? '#0A0A0B' : '#A1A1AA',
+              border: 'none', cursor: 'pointer', fontFamily: 'inherit', fontWeight: 600,
+            }}>✏️ Saisie</button>
+            <button onClick={() => setMode('bulk')} style={{
+              flex: 1, padding: '8px 4px', borderRadius: 6, fontSize: 12,
+              background: mode === 'bulk' ? '#D4A574' : 'transparent',
+              color: mode === 'bulk' ? '#0A0A0B' : '#A1A1AA',
+              border: 'none', cursor: 'pointer', fontFamily: 'inherit', fontWeight: 600,
+            }}>📥 Import en masse</button>
+          </div>
+        )}
+
+        {mode === 'bulk' && !editingBet ? (
+          <BulkImportSection
+            defaultDate={defaultDate}
+            currency={currency}
+            unitSize={unitSize}
+            onBulkAdd={onBulkAdd}
+            onClose={onClose}
+          />
+        ) : (
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
@@ -772,11 +850,150 @@ function AddBetModal({ onAdd, onClose, unitSize, currency, editingBet, defaultDa
             </div>
           </div>
 
-          <button onClick={handleSubmit} className="btn-primary" style={{ marginTop: 8, padding: 14, fontSize: 15 }}>
-            {editingBet ? '💾 Sauvegarder' : isParlay ? '🎯 Enregistrer le parlay' : 'Enregistrer le pari'}
-          </button>
+          <div style={{ display: 'flex', flexDirection: editingBet ? 'row' : 'column', gap: 8, marginTop: 8 }}>
+            <button onClick={handleSubmit} className="btn-primary" style={{ padding: 14, fontSize: 15, flex: 1, justifyContent: 'center' }}>
+              {editingBet ? '💾 Sauvegarder' : isParlay ? '🎯 Enregistrer le parlay' : '✅ Enregistrer'}
+            </button>
+            {!editingBet && (
+              <button onClick={handleSubmitAndContinue} className="btn-ghost" style={{ padding: 14, fontSize: 14, justifyContent: 'center', borderColor: '#D4A574', color: '#D4A574' }}>
+                ✅ Enregistrer + autre pari
+              </button>
+            )}
+          </div>
+        </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function BulkImportSection({ defaultDate, currency, unitSize, onBulkAdd, onClose }) {
+  const [bulkDate, setBulkDate] = useState(defaultDate || localDateString());
+  const [defaultStake, setDefaultStake] = useState(unitSize.toFixed(2));
+  const [text, setText] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  const parsed = useMemo(() => {
+    const lines = text.split('\n').map(l => l.replace(/\r$/, '').trim()).filter(Boolean);
+    const sportLabels = new Set(SPORT_LEAGUES.map(s => s.label));
+    const validGrades = new Set(GRADES);
+    return lines.map((line, i) => {
+      const parts = line.split('|').map(p => p.trim());
+      if (parts.length < 4) return { i, line, error: 'Au moins 4 champs requis : SPORT | MATCH | DESC | COTE' };
+      const [sport, match, description, oddsStr, stakeStr, gradeStr] = parts;
+      if (!sportLabels.has(sport)) return { i, line, error: `Sport inconnu : "${sport}"` };
+      if (!description) return { i, line, error: 'Description manquante' };
+      const odds = Number(oddsStr);
+      if (!odds || isNaN(odds)) return { i, line, error: `Cote invalide : "${oddsStr}"` };
+      const stakeRaw = stakeStr || defaultStake;
+      const stake = Number(stakeRaw);
+      if (!stake || stake <= 0 || isNaN(stake)) return { i, line, error: `Mise invalide : "${stakeRaw}"` };
+      const grade = gradeStr && validGrades.has(gradeStr) ? gradeStr : null;
+      return {
+        i,
+        bet: {
+          date: bulkDate,
+          sport,
+          match: match || '',
+          description,
+          betType: 'Moneyline',
+          odds,
+          stake,
+          status: 'pending',
+          notes: '',
+          legs: [],
+          closingOdds: null,
+          marketType: null,
+          signals: [],
+          grade,
+        },
+      };
+    });
+  }, [text, bulkDate, defaultStake]);
+
+  const validBets = parsed.filter(p => p.bet);
+  const errors = parsed.filter(p => p.error);
+
+  const handleImport = async () => {
+    if (validBets.length === 0) { alert('Aucun pari valide à importer.'); return; }
+    if (errors.length > 0 && !confirm(`${errors.length} ligne(s) avec erreur seront ignorées. Importer les ${validBets.length} pari(s) valides ?`)) return;
+    setSubmitting(true);
+    const { ok, fail } = await onBulkAdd(validBets.map(p => p.bet));
+    setSubmitting(false);
+    alert(`${ok} pari(s) importé(s)${fail ? `, ${fail} échec(s)` : ''}.`);
+    onClose();
+  };
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <div style={{ padding: 12, background: '#0A0A0B', border: '1px solid #2A2A2F', borderRadius: 8 }}>
+        <div style={{ fontSize: 11, color: '#71717A', textTransform: 'uppercase', letterSpacing: '.1em', fontWeight: 600, marginBottom: 8 }}>Format par ligne</div>
+        <div className="mono" style={{ fontSize: 11, color: '#A1A1AA', lineHeight: 1.6 }}>
+          SPORT | MATCH | DESCRIPTION | COTE | MISE | NOTE<br />
+          <span style={{ color: '#52525B' }}>(les 4 premiers requis · MISE/NOTE optionnels · note = A+, A, ..., C-)</span>
+        </div>
+        <div className="mono" style={{ fontSize: 11, color: '#D4A574', marginTop: 8, lineHeight: 1.6 }}>
+          MLB | Cubs vs Cardinals | Cubs ML | -123 | 60<br />
+          NHL | LA vs COL | Under 5.5 | -105 | 90 | A<br />
+          WNBA | LA vs WAS | Over 166 | -110
         </div>
       </div>
+
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+        <div>
+          <label className="label">Date (tous les paris)</label>
+          <input type="date" className="input" value={bulkDate} onChange={e => setBulkDate(e.target.value)} />
+        </div>
+        <div>
+          <label className="label">Mise par défaut ({currency})</label>
+          <input type="number" step="0.01" className="input mono" value={defaultStake} onChange={e => setDefaultStake(e.target.value)} />
+        </div>
+      </div>
+
+      <div>
+        <label className="label">Paris à importer ({parsed.length} ligne{parsed.length > 1 ? 's' : ''})</label>
+        <textarea
+          className="input mono"
+          value={text}
+          onChange={e => setText(e.target.value)}
+          rows={10}
+          placeholder={`MLB | Cubs vs Cardinals | Cubs ML | -123 | 60\nNHL | LA vs COL | Under 5.5 | -105\nWNBA | LA vs WAS | Over 166 | -110 | 90 | B+`}
+          style={{ resize: 'vertical', fontSize: 12, lineHeight: 1.5 }}
+        />
+      </div>
+
+      {parsed.length > 0 && (
+        <div style={{ maxHeight: 240, overflowY: 'auto', border: '1px solid #2A2A2F', borderRadius: 8, padding: 8, background: '#0A0A0B' }}>
+          {parsed.map(p => (
+            <div key={p.i} style={{ padding: '6px 8px', borderBottom: '1px solid #1A1A1E', fontSize: 11 }}>
+              {p.bet ? (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <span style={{ color: '#4ADE80', fontWeight: 700 }}>✓</span>
+                  <span style={{ fontSize: 10, padding: '1px 6px', background: '#2A2A2F', color: '#A1A1AA', borderRadius: 3 }}>{p.bet.sport}</span>
+                  <span style={{ flex: 1, color: '#FAFAF9' }}>{p.bet.description}</span>
+                  <span className="mono" style={{ color: '#D4A574' }}>{formatOdds(p.bet.odds)} · {p.bet.stake}{currency.slice(0, 3)}</span>
+                  {p.bet.grade && <span className="mono" style={{ padding: '1px 5px', background: '#1C1C1F', color: '#D4A574', borderRadius: 3, fontWeight: 700 }}>{p.bet.grade}</span>}
+                </div>
+              ) : (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <span style={{ color: '#F87171', fontWeight: 700 }}>✗</span>
+                  <span style={{ color: '#F87171', fontSize: 10 }}>L{p.i + 1} · {p.error}</span>
+                  <span style={{ color: '#52525B', fontFamily: 'JetBrains Mono, monospace', fontSize: 10, marginLeft: 'auto' }}>{p.line.slice(0, 30)}...</span>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
+      <button
+        onClick={handleImport}
+        disabled={submitting || validBets.length === 0}
+        className="btn-primary"
+        style={{ padding: 14, fontSize: 15, justifyContent: 'center', opacity: submitting || validBets.length === 0 ? 0.5 : 1 }}
+      >
+        {submitting ? '⟳ Import en cours...' : `📥 Importer ${validBets.length} pari${validBets.length > 1 ? 's' : ''}`}
+      </button>
     </div>
   );
 }
