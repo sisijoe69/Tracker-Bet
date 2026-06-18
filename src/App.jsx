@@ -15,6 +15,7 @@ import {
   patchBetStatus, deleteBet as sbDeleteBet,
   migrateLocalStorageIfNeeded, friendlyError,
 } from './supabase.js';
+import { extractBetsFromImage } from './gemini.js';
 
 export default function App() {
   const [session, setSession] = useState(null);
@@ -462,13 +463,14 @@ export default function App() {
           currency={c}
           editingBet={editingBet}
           defaultDate={addBetDate}
+          geminiApiKey={data.settings.geminiApiKey || ''}
         />
       )}
     </div>
   );
 }
 
-function AddBetModal({ onAdd, onBulkAdd, onClose, unitSize, currency, editingBet, defaultDate }) {
+function AddBetModal({ onAdd, onBulkAdd, onClose, unitSize, currency, editingBet, defaultDate, geminiApiKey }) {
   const [mode, setMode] = useState('single');
   const [form, setForm] = useState(() => {
     if (editingBet) {
@@ -622,19 +624,19 @@ function AddBetModal({ onAdd, onBulkAdd, onClose, unitSize, currency, editingBet
         </div>
 
         {!editingBet && (
-          <div style={{ display: 'flex', gap: 6, marginBottom: 16, padding: 4, background: '#0A0A0B', border: '1px solid #222226', borderRadius: 10 }}>
-            <button onClick={() => setMode('single')} style={{
-              flex: 1, padding: '8px 4px', borderRadius: 6, fontSize: 12,
-              background: mode === 'single' ? '#D4A574' : 'transparent',
-              color: mode === 'single' ? '#0A0A0B' : '#A1A1AA',
-              border: 'none', cursor: 'pointer', fontFamily: 'inherit', fontWeight: 600,
-            }}>✏️ Saisie</button>
-            <button onClick={() => setMode('bulk')} style={{
-              flex: 1, padding: '8px 4px', borderRadius: 6, fontSize: 12,
-              background: mode === 'bulk' ? '#D4A574' : 'transparent',
-              color: mode === 'bulk' ? '#0A0A0B' : '#A1A1AA',
-              border: 'none', cursor: 'pointer', fontFamily: 'inherit', fontWeight: 600,
-            }}>📥 Import en masse</button>
+          <div style={{ display: 'flex', gap: 4, marginBottom: 16, padding: 4, background: '#0A0A0B', border: '1px solid #222226', borderRadius: 10 }}>
+            {[
+              { k: 'single', l: '✏️ Saisie' },
+              { k: 'bulk', l: '📥 Texte' },
+              { k: 'photo', l: '📷 Photo' },
+            ].map(t => (
+              <button key={t.k} onClick={() => setMode(t.k)} style={{
+                flex: 1, padding: '8px 4px', borderRadius: 6, fontSize: 11,
+                background: mode === t.k ? '#D4A574' : 'transparent',
+                color: mode === t.k ? '#0A0A0B' : '#A1A1AA',
+                border: 'none', cursor: 'pointer', fontFamily: 'inherit', fontWeight: 600,
+              }}>{t.l}</button>
+            ))}
           </div>
         )}
 
@@ -643,6 +645,14 @@ function AddBetModal({ onAdd, onBulkAdd, onClose, unitSize, currency, editingBet
             defaultDate={defaultDate}
             currency={currency}
             unitSize={unitSize}
+            onBulkAdd={onBulkAdd}
+            onClose={onClose}
+          />
+        ) : mode === 'photo' && !editingBet ? (
+          <PhotoImportSection
+            defaultDate={defaultDate}
+            currency={currency}
+            geminiApiKey={geminiApiKey}
             onBulkAdd={onBulkAdd}
             onClose={onClose}
           />
@@ -994,6 +1004,226 @@ function BulkImportSection({ defaultDate, currency, unitSize, onBulkAdd, onClose
       >
         {submitting ? '⟳ Import en cours...' : `📥 Importer ${validBets.length} pari${validBets.length > 1 ? 's' : ''}`}
       </button>
+    </div>
+  );
+}
+
+function PhotoImportSection({ defaultDate, currency, geminiApiKey, onBulkAdd, onClose }) {
+  const [date, setDate] = useState(defaultDate || localDateString());
+  const [file, setFile] = useState(null);
+  const [previewUrl, setPreviewUrl] = useState(null);
+  const [analyzing, setAnalyzing] = useState(false);
+  const [extracted, setExtracted] = useState(null);
+  const [error, setError] = useState(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  const hasKey = !!geminiApiKey && geminiApiKey.length > 10;
+
+  const onFileChange = (e) => {
+    setError(null);
+    setExtracted(null);
+    const f = e.target.files?.[0];
+    if (!f) return;
+    setFile(f);
+    setPreviewUrl(URL.createObjectURL(f));
+  };
+
+  const analyze = async () => {
+    if (!file) { setError('Sélectionne une photo d\'abord.'); return; }
+    if (!hasKey) { setError('Configure ta clé Gemini dans Réglages.'); return; }
+    setAnalyzing(true);
+    setError(null);
+    try {
+      const bets = await extractBetsFromImage(geminiApiKey, file);
+      if (!bets.length) {
+        setError('Aucun pari détecté sur la photo. Essaie un screenshot plus net.');
+      } else {
+        setExtracted(bets.map(b => ({ ...b, _selected: true })));
+      }
+    } catch (e) {
+      setError(e.message || String(e));
+    } finally {
+      setAnalyzing(false);
+    }
+  };
+
+  const updateBet = (i, patch) => {
+    setExtracted(prev => prev.map((b, idx) => idx === i ? { ...b, ...patch } : b));
+  };
+
+  const handleImport = async () => {
+    if (!extracted) return;
+    const selected = extracted.filter(b => b._selected && b.description && b.odds && b.stake > 0);
+    if (!selected.length) { alert('Aucun pari sélectionné valide.'); return; }
+    setSubmitting(true);
+    const payload = selected.map(b => ({
+      date,
+      sport: b.sport,
+      match: b.match,
+      description: b.description,
+      betType: b.sport === 'Parlay' ? 'Parlay' : 'Moneyline',
+      odds: Number(b.odds),
+      stake: Number(b.stake),
+      status: b.status || 'pending',
+      notes: b.notes || '',
+      legs: [],
+      closingOdds: null,
+      marketType: b.marketType || null,
+      signals: [],
+      grade: null,
+    }));
+    const { ok, fail } = await onBulkAdd(payload);
+    setSubmitting(false);
+    alert(`${ok} pari(s) importé(s)${fail ? `, ${fail} échec(s)` : ''}.`);
+    onClose();
+  };
+
+  const statusColor = s => s === 'won' ? '#4ADE80' : s === 'lost' ? '#F87171' : s === 'push' ? '#D4A574' : '#A1A1AA';
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      {!hasKey && (
+        <div style={{ padding: 12, background: '#2A1A0F', border: '1px solid #D4A574', borderRadius: 8, fontSize: 12, color: '#D4A574', lineHeight: 1.5 }}>
+          ⚠️ Aucune clé Gemini configurée. Va dans <strong>Réglages → OCR Gemini</strong> pour en ajouter une (gratuit chez{' '}
+          <a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer" style={{ color: '#FAFAF9' }}>aistudio.google.com/apikey</a>).
+        </div>
+      )}
+
+      <div>
+        <label className="label">Date (tous les paris)</label>
+        <input type="date" className="input" value={date} onChange={e => setDate(e.target.value)} />
+      </div>
+
+      <div>
+        <label className="label">Screenshot du bet slip</label>
+        <label style={{ display: 'block', padding: 24, border: '2px dashed #2A2A2F', borderRadius: 10, background: '#0A0A0B', textAlign: 'center', cursor: 'pointer' }}>
+          <input
+            type="file"
+            accept="image/*"
+            capture="environment"
+            onChange={onFileChange}
+            style={{ display: 'none' }}
+          />
+          {file ? (
+            <div>
+              <div style={{ fontSize: 13, color: '#FAFAF9', marginBottom: 4 }}>{file.name}</div>
+              <div style={{ fontSize: 11, color: '#71717A' }}>({Math.round(file.size / 1024)} KB) · Tape pour changer</div>
+            </div>
+          ) : (
+            <div>
+              <div style={{ fontSize: 32, marginBottom: 8 }}>📷</div>
+              <div style={{ fontSize: 13, color: '#A1A1AA' }}>Tape pour choisir / prendre une photo</div>
+            </div>
+          )}
+        </label>
+        {previewUrl && (
+          <img src={previewUrl} alt="aperçu" style={{ display: 'block', maxWidth: '100%', maxHeight: 200, marginTop: 10, borderRadius: 8, border: '1px solid #2A2A2F' }} />
+        )}
+      </div>
+
+      {error && (
+        <div style={{ padding: 10, background: '#2A1A1A', border: '1px solid #F87171', borderRadius: 6, fontSize: 12, color: '#F87171' }}>
+          {error}
+        </div>
+      )}
+
+      {!extracted && (
+        <button
+          onClick={analyze}
+          disabled={!file || !hasKey || analyzing}
+          className="btn-primary"
+          style={{ padding: 14, fontSize: 15, justifyContent: 'center', opacity: !file || !hasKey || analyzing ? 0.5 : 1 }}
+        >
+          {analyzing ? '⟳ Gemini analyse...' : '✨ Analyser la photo'}
+        </button>
+      )}
+
+      {extracted && (
+        <>
+          <div style={{ fontSize: 11, color: '#A1A1AA', padding: '6px 0' }}>
+            {extracted.length} pari(s) extraits. Vérifie/édite avant import.
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {extracted.map((b, i) => (
+              <div key={i} style={{
+                padding: 10, background: b._selected ? '#0A0A0B' : 'rgba(10,10,11,0.4)',
+                border: `1px solid ${b._selected ? '#2A2A2F' : '#1A1A1E'}`,
+                borderRadius: 8, opacity: b._selected ? 1 : 0.5,
+              }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+                  <input
+                    type="checkbox"
+                    checked={b._selected}
+                    onChange={e => updateBet(i, { _selected: e.target.checked })}
+                    style={{ width: 18, height: 18, accentColor: '#D4A574' }}
+                  />
+                  <span style={{ fontSize: 10, padding: '2px 8px', background: '#2A2A2F', color: '#A1A1AA', borderRadius: 3, fontWeight: 700 }}>{b.sport}</span>
+                  <span style={{ fontSize: 10, padding: '2px 8px', color: statusColor(b.status), border: `1px solid ${statusColor(b.status)}`, borderRadius: 3, fontWeight: 700, textTransform: 'uppercase' }}>{b.status}</span>
+                </div>
+                <input
+                  className="input"
+                  value={b.description}
+                  onChange={e => updateBet(i, { description: e.target.value })}
+                  placeholder="Description"
+                  style={{ marginBottom: 6, fontSize: 13 }}
+                />
+                <input
+                  className="input"
+                  value={b.match || ''}
+                  onChange={e => updateBet(i, { match: e.target.value })}
+                  placeholder="Match"
+                  style={{ marginBottom: 6, fontSize: 12 }}
+                />
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 6 }}>
+                  <input
+                    className="input mono"
+                    type="number"
+                    value={b.odds}
+                    onChange={e => updateBet(i, { odds: Number(e.target.value) })}
+                    placeholder="Cote"
+                    style={{ fontSize: 12 }}
+                  />
+                  <input
+                    className="input mono"
+                    type="number"
+                    step="0.01"
+                    value={b.stake}
+                    onChange={e => updateBet(i, { stake: Number(e.target.value) })}
+                    placeholder="Mise"
+                    style={{ fontSize: 12 }}
+                  />
+                  <select
+                    className="input"
+                    value={b.status}
+                    onChange={e => updateBet(i, { status: e.target.value })}
+                    style={{ fontSize: 12 }}
+                  >
+                    <option value="pending">En attente</option>
+                    <option value="won">Gagné</option>
+                    <option value="lost">Perdu</option>
+                    <option value="push">Push</option>
+                  </select>
+                </div>
+              </div>
+            ))}
+          </div>
+          <button
+            onClick={handleImport}
+            disabled={submitting}
+            className="btn-primary"
+            style={{ padding: 14, fontSize: 15, justifyContent: 'center', marginTop: 6, opacity: submitting ? 0.5 : 1 }}
+          >
+            {submitting ? '⟳ Import...' : `📥 Importer ${extracted.filter(b => b._selected).length} pari(s)`}
+          </button>
+          <button
+            onClick={() => { setExtracted(null); setFile(null); setPreviewUrl(null); }}
+            className="btn-ghost"
+            style={{ padding: 10, fontSize: 12, justifyContent: 'center' }}
+          >
+            🔄 Recommencer
+          </button>
+        </>
+      )}
     </div>
   );
 }

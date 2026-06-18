@@ -452,6 +452,7 @@ export function renderGames(games, gamesError, form, setForm, setShowGamesList) 
 
 export function SettingsView({ data, displayName, currentBankroll, onUpdate, onReset, onExport, onImport, onLogout }) {
   const [local, setLocal] = useState(data.settings);
+  const [showGeminiKey, setShowGeminiKey] = useState(false);
 
   const save = () => {
     onUpdate({
@@ -459,6 +460,7 @@ export function SettingsView({ data, displayName, currentBankroll, onUpdate, onR
       unitSizePercent: Number(local.unitSizePercent),
       currency: local.currency,
       rollingUnit: !!local.rollingUnit,
+      geminiApiKey: (local.geminiApiKey || '').trim(),
     });
     alert('Paramètres sauvegardés.');
   };
@@ -539,6 +541,39 @@ export function SettingsView({ data, displayName, currentBankroll, onUpdate, onR
         <button onClick={save} className="btn-primary" style={{ width: '100%', justifyContent: 'center' }}>
           Sauvegarder
         </button>
+      </div>
+
+      <div className="card" style={{ padding: 20, marginBottom: 16 }}>
+        <h3 style={{ margin: '0 0 4px 0', fontSize: 15 }}>OCR Gemini (photo bet slip)</h3>
+        <p style={{ margin: '0 0 12px 0', fontSize: 12, color: '#71717A', lineHeight: 1.5 }}>
+          Clé API gratuite à{' '}
+          <a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer" style={{ color: '#D4A574' }}>aistudio.google.com/apikey</a>
+          {' '}— elle te permet d'importer tes paris en prenant simplement une photo.
+        </p>
+        <div style={{ marginBottom: 12 }}>
+          <label className="label">Clé Gemini API</label>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <input
+              className="input mono"
+              type={showGeminiKey ? 'text' : 'password'}
+              value={local.geminiApiKey || ''}
+              onChange={e => setLocal({ ...local, geminiApiKey: e.target.value })}
+              placeholder="AIzaSy..."
+              autoComplete="off"
+              style={{ flex: 1 }}
+            />
+            <button
+              type="button"
+              onClick={() => setShowGeminiKey(!showGeminiKey)}
+              style={{ background: 'transparent', border: '1px solid #2A2A2F', color: '#A1A1AA', borderRadius: 8, padding: '0 12px', cursor: 'pointer', fontFamily: 'inherit', fontSize: 12 }}
+            >{showGeminiKey ? '🙈' : '👁'}</button>
+          </div>
+          {local.geminiApiKey && (
+            <div className="mono" style={{ fontSize: 11, color: '#4ADE80', marginTop: 6 }}>
+              ✓ Clé enregistrée ({local.geminiApiKey.length} caractères)
+            </div>
+          )}
+        </div>
       </div>
 
       <div className="card" style={{ padding: 20, marginBottom: 16 }}>

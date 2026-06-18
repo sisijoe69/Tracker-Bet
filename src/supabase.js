@@ -118,6 +118,7 @@ export async function loadUserData(userId) {
         currency: p?.currency ?? 'CAD',
         displayName: p?.display_name ?? '',
         rollingUnit: !!p?.rolling_unit,
+        geminiApiKey: p?.gemini_api_key || '',
       },
       bets: (betsRes.data || []).map(betFromRow),
     };
@@ -126,13 +127,17 @@ export async function loadUserData(userId) {
 
 export async function updateProfile(userId, settings) {
   return withRetry(async () => {
-    const { error } = await supabase.from('profiles').upsert({
+    const payload = {
       id: userId,
       initial_bankroll: Number(settings.initialBankroll),
       unit_size_percent: Number(settings.unitSizePercent),
       currency: settings.currency,
       rolling_unit: !!settings.rollingUnit,
-    });
+    };
+    if (settings.geminiApiKey !== undefined) {
+      payload.gemini_api_key = settings.geminiApiKey || null;
+    }
+    const { error } = await supabase.from('profiles').upsert(payload);
     if (error) throw error;
   });
 }
